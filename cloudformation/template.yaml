@@ -1,0 +1,258 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Event-driven orchestration for the existing Hospital Report Pipeline resources.
+
+Parameters:
+  RawDataBucket:
+    Type: String
+    Default: hospital-data-aws
+  ReportsBucket:
+    Type: String
+    Default: hospital-reports-bucket-329153220823-us-east-1-an
+  ETLJobName:
+    Type: String
+    Default: hospital-data-etl-job
+  ReportingJobName:
+    Type: String
+    Default: reportingjob
+  LambdaFunctionName:
+    Type: String
+    Default: hospital-report-generator
+  AlertEmail:
+    Type: String
+    Description: Email address for SNS pipeline failure alerts.
+
+Resources:
+  PipelineAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: hospital-pipeline-alerts-realtime
+
+  PipelineAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref PipelineAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  PipelineAlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref PipelineAlertTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref PipelineAlertTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  - !GetAtt ETLFailedRule.Arn
+                  - !GetAtt ReportFailedRule.Arn
+
+  S3ObjectCreatedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: hospital-realtime-s3-object-created
+      Description: Starts the existing hospital ETL Lambda when a raw-data CSV is created.
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - Object Created
+        detail:
+          bucket:
+            name:
+              - !Ref RawDataBucket
+          object:
+            key:
+              - prefix: raw-data/
+      State: ENABLED
+      Targets:
+        - Id: start-existing-hospital-etl-lambda
+          Arn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${LambdaFunctionName}
+
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref LambdaFunctionName
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt S3ObjectCreatedRule.Arn
+
+  ReportingStarterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hospital-reporting-job-starter-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: StartReportingGlueJob
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: glue:StartJobRun
+                Resource: !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:job/${ReportingJobName}
+
+  ReportingJobStarterLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: hospital-reporting-job-starter-realtime
+      Runtime: python3.14
+      Handler: reporting_job_starter.lambda_handler
+      Role: !GetAtt ReportingStarterRole.Arn
+      Timeout: 60
+      MemorySize: 128
+      Environment:
+        Variables:
+          REPORTING_JOB_NAME: !Ref ReportingJobName
+      Code:
+        S3Bucket: aws-glue-assets-329153220823-us-east-1
+        S3Key: lambda/reporting-job-starter.zip
+
+  ReportingStarterInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReportingJobStarterLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ETLSucceededRule.Arn
+
+  ETLSucceededRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: hospital-realtime-etl-succeeded-start-report
+      Description: Starts the existing reporting Glue job after the existing ETL job succeeds.
+      EventPattern:
+        source:
+          - aws.glue
+        detail-type:
+          - Glue Job State Change
+        detail:
+          jobName:
+            - !Ref ETLJobName
+          state:
+            - SUCCEEDED
+      State: ENABLED
+      Targets:
+        - Id: start-existing-reporting-job-via-lambda
+          Arn: !GetAtt ReportingJobStarterLambda.Arn
+
+  ETLFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: hospital-realtime-etl-failed-alert
+      Description: Sends an SNS alert when the existing ETL job fails, times out, or stops.
+      EventPattern:
+        source:
+          - aws.glue
+        detail-type:
+          - Glue Job State Change
+        detail:
+          jobName:
+            - !Ref ETLJobName
+          state:
+            - FAILED
+            - TIMEOUT
+            - STOPPED
+      State: ENABLED
+      Targets:
+        - Id: sns-etl-failure-alert
+          Arn: !Ref PipelineAlertTopic
+          InputTransformer:
+            InputPathsMap:
+              job: $.detail.jobName
+              state: $.detail.state
+              runId: $.detail.jobRunId
+            InputTemplate: '{"message":"Hospital ETL job <job> changed to <state>. RunId: <runId>"}'
+
+  ReportFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: hospital-realtime-report-failed-alert
+      Description: Sends an SNS alert when the existing reporting job fails, times out, or stops.
+      EventPattern:
+        source:
+          - aws.glue
+        detail-type:
+          - Glue Job State Change
+        detail:
+          jobName:
+            - !Ref ReportingJobName
+          state:
+            - FAILED
+            - TIMEOUT
+            - STOPPED
+      State: ENABLED
+      Targets:
+        - Id: sns-report-failure-alert
+          Arn: !Ref PipelineAlertTopic
+          InputTransformer:
+            InputPathsMap:
+              job: $.detail.jobName
+              state: $.detail.state
+              runId: $.detail.jobRunId
+            InputTemplate: '{"message":"Hospital reporting job <job> changed to <state>. RunId: <runId>"}'
+
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: hospital-realtime-report-lambda-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref LambdaFunctionName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref PipelineAlertTopic
+
+  PipelineDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: HospitalReportPipelineRealtime
+      DashboardBody: !Sub |
+        {
+          "widgets":[
+            {"type":"metric","properties":{"title":"Lambda Invocations","metrics":[["AWS/Lambda","Invocations","FunctionName","${LambdaFunctionName}"]],"period":300,"stat":"Sum","region":"${AWS::Region}"}},
+            {"type":"metric","properties":{"title":"Lambda Errors","metrics":[["AWS/Lambda","Errors","FunctionName","${LambdaFunctionName}"]],"period":300,"stat":"Sum","region":"${AWS::Region}"}},
+            {"type":"metric","properties":{"title":"Lambda Duration","metrics":[["AWS/Lambda","Duration","FunctionName","${LambdaFunctionName}"]],"period":300,"stat":"Maximum","region":"${AWS::Region}"}}
+          ]
+        }
+
+Outputs:
+  S3EventRule:
+    Description: EventBridge rule for raw S3 object creation.
+    Value: !Ref S3ObjectCreatedRule
+  ETLSucceededRule:
+    Description: EventBridge rule that starts the existing reporting Glue job.
+    Value: !Ref ETLSucceededRule
+  ReportingStarterLambda:
+    Description: Lambda used by EventBridge to start the existing reporting Glue job.
+    Value: !Ref ReportingJobStarterLambda
+  AlertTopic:
+    Description: SNS topic for pipeline failures.
+    Value: !Ref PipelineAlertTopic
+  RawDataPath:
+    Value: !Sub s3://${RawDataBucket}/raw-data/
+  ReportPath:
+    Value: !Sub s3://${ReportsBucket}/reports/hospital_report/
+  DashboardName:
+    Value: HospitalReportPipelineRealtime

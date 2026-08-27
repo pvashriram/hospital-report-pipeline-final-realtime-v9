@@ -1,0 +1,26 @@
+﻿[
+    {
+        "Resource": "ReportFailedRule",
+        "Reason": "Resource creation cancelled"
+    },
+    {
+        "Resource": "LambdaErrorAlarm",
+        "Reason": "Resource creation cancelled"
+    },
+    {
+        "Resource": "S3ObjectCreatedRule",
+        "Reason": "Resource creation cancelled"
+    },
+    {
+        "Resource": "PipelineAlertSubscription",
+        "Reason": "Resource creation cancelled"
+    },
+    {
+        "Resource": "ETLFailedRule",
+        "Reason": "Resource creation cancelled"
+    },
+    {
+        "Resource": "ReportingStarterRole",
+        "Reason": "Resource handler returned message: \"ARN arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole is not valid. (Service: Iam, Status Code: 400, Request ID: ed51b8d4-5145-49bc-9994-e6a8c68c5117) (SDK Attempt Count: 1)\" (RequestToken: 2d8912a5-a743-ac12-6ea8-798945df7097, HandlerErrorCode: InvalidRequest)"
+    }
+]
