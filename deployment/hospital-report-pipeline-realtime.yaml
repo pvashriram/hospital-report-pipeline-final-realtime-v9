@@ -1,0 +1,11 @@
+template-file-path: cloudformation/hospital-report-pipeline-realtime.yaml
+parameters:
+  RawDataBucket: hospital-data-aws
+  ReportsBucket: hospital-reports-bucket-329153220823-us-east-1-an
+  ETLJobName: hospital-data-etl-job
+  ReportingJobName: reportingjob
+  LambdaFunctionName: hospital-report-generator
+  AlertEmail: pva.shriram@gmail.com
+tags:
+  Project: HospitalReportPipeline
+  Environment: Production
